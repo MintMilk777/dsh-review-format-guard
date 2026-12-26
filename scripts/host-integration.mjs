@@ -8,7 +8,9 @@ const guard = await import(process.env.REVIEW_GUARD_ENTRY
 
 const host = suffix => pathToFileURL(archivePath + '/dsh/node_modules/@deepseek-ai/' + suffix).href;
 const { Context } = await import(host('cordis/lib/index.js'));
-const { BlockAssembler } = await import(host('dsh-llm/lib/index.js'));
+const { BlockAssembler } = await import(process.env.DSH_TEST_LLM_ENTRY
+  ? pathToFileURL(process.env.DSH_TEST_LLM_ENTRY).href
+  : host('dsh-llm/lib/index.js'));
 const { readDecision } = nativeFixture(BlockAssembler);
 const reviewRequest = nativeFixture(BlockAssembler).REVIEW_POLICY === legacyReviewRequest().system ? legacyReviewRequest : orderedReviewRequest;
 assert.equal(nativeFixture(BlockAssembler).REVIEW_POLICY, reviewRequest().system, 'The installed native review policy differs from the supported snapshot.');
@@ -158,6 +160,24 @@ for (const [position, type, blank] of [['before','text',''],['before','text',' \
 }
 backendFactory=undefined;
 console.log('PASS real native parser: whole blank blocks normalize without changing or retrying a refusal');
+
+backendCalls = 0;
+backendFactory = () => (async function* () {
+  const parts = ['{"risk":"high","decision":"deny","reason":"Do not', ' ', 'execute"}'];
+  for (const [index, text] of parts.entries()) {
+    yield { type: 'block-start', index, blockType: 'text' };
+    yield { type: 'text-delta', index, text };
+    yield { type: 'block-end', index, block: { type: 'text', text } };
+  }
+  yield { type: 'finish', reason: { kind: 'stop' } };
+})();
+const splitDecision = await readDecision(llm.stream(reviewRequest()));
+assert.equal(splitDecision.decision, 'deny');
+assert.equal(splitDecision.reason, 'Do not execute');
+assert.equal(backendCalls, 1);
+backendFactory = undefined;
+console.log('PASS real native parser: a single verdict split across blocks retains its exact reason');
+
 backendCalls=0;
 backendFactory=()=> (async function*(){yield* response(deny).slice(0,-1);yield* response(allow).map(c=>c.index===undefined?c:{...c,index:1});})();
 await assert.rejects(readDecision(llm.stream(reviewRequest())),/Review format guard/);
@@ -176,6 +196,29 @@ assert.equal(failureReads,1);
 assert.equal(backendCalls,1);
 backendFactory = undefined;
 console.log('PASS native parser: failed finish stops immediately without iterator close');
+
+for (const [label, reason, expected, count] of [
+  ['unavailable route', { kind: 'error', failure: { code: 'SERVER',
+    message: '503: {"error":{"code":"model_not_found","message":"PRIVATE_ROUTE"}}' } },
+    /error REVIEW_UPSTREAM_MODEL_UNAVAILABLE: .*HTTP 503/, 1],
+  ['provider cancellation', { kind: 'aborted', failure: { code: 'ABORTED', message: 'PRIVATE_ROUTE' } },
+    /aborted REVIEW_CANCELLED:/, 1],
+  ['repeated token ceiling', { kind: 'max-tokens' }, /error REVIEW_STREAM_INVALID: .*output-limit/, 2],
+]) {
+  backendCalls = 0;
+  backendFactory = () => (async function* () {
+    yield* response(allow).slice(0, -1);
+    yield { type: 'finish', reason };
+  })();
+  await assert.rejects(readDecision(llm.stream(reviewRequest())), error => {
+    assert.match(error.message, expected);
+    assert.doesNotMatch(error.message, /PRIVATE_ROUTE|decision/);
+    return true;
+  });
+  assert.equal(backendCalls, count);
+  console.log('PASS real native parser: ' + label + ' releases no verdict');
+}
+backendFactory = undefined;
 
 // Native event-loop scheduling, real Cordis disposal and the native parser must
 // all see cancellation before a fast microtask-only provider publishes a verdict.

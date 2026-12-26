@@ -1,5 +1,17 @@
 # Changelog / 更新记录
 
+## 0.1.4
+
+- Send ordered reviews unchanged on the first attempt. A retry can clarify the pending action after a formatting error under a known policy.
+- Join consecutive text blocks only when they form one valid decision. A valid denial ends the review.
+- Share a 180-second default deadline across attempts. Honor retry delays on temporary HTTP 429 and 503 errors, stop on a missing model or channel, and stop after two consecutive output cutoffs.
+- If a provider explicitly rejects the temperature setting, retry on the same model using the provider's default. Preserve cancellations and report the failure category without recording the response.
+
+- 多消息审查首次发送原始请求。已知审查规则下遇到格式错误时，可在重试时提醒模型哪条工具调用正在等待审查。
+- 连续的正文块只有拼成唯一有效的结论才会合并。收到有效拒绝后立即结束审查。
+- 所有尝试默认共用 180 秒。遇到临时的 HTTP 429 或 503 时按上游要求等待。模型或渠道明确不可用、连续两次输出被截断时停止重试。
+- 上游明确拒绝温度参数时，可在同一模型上改用服务端默认值重试。取消仍按取消处理，错误诊断不记录回复原文。
+
 ## 0.1.3 · 2026-11-14
 
 - Clarify that the last tool-call record is the action awaiting review. Preserve the original policy, source roles, history, and pending arguments.

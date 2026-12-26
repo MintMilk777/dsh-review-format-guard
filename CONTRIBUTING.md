@@ -12,7 +12,7 @@
 npm test
 ```
 
-没有运行时第三方依赖，离线测试也只使用标准库。当前共 185 项，其中包括 882 组字段/类型组合与 2000 组确定性的畸形输入；这些组包含在 185 项内，不要重复相加。
+离线测试只用 Node.js 标准库和虚构样例，无需另装依赖、配置密钥或安装 DSH。
 
 GitHub Actions 在 Windows、Ubuntu 和 Node.js 22、24 上运行离线测试。
 
@@ -22,7 +22,7 @@ GitHub Actions 在 Windows、Ubuntu 和 Node.js 22、24 上运行离线测试。
 
 ```powershell
 $env:DSH_EXECUTABLE = Read-Host "DSH 程序完整路径"
-$env:DSH_ARCHIVE = Read-Host "resources/app.asar 的完整路径"
+$env:DSH_ARCHIVE = Read-Host "resources/app.asar 或解包目录 resources/app 的完整路径"
 npm run test:host
 ```
 
@@ -32,7 +32,7 @@ npm run test:host
 
 ## 改动时保留的行为
 
-- 普通聊天与未知政策保持原始处理链；有效拒绝直接返回。
+- 普通聊天与无法识别的审查请求走 DSH 原有流程。有效拒绝直接返回。
 - 缺失、冲突、重复字段或错误不能改写成授权结论。
 - 保存收到的内容块副本，最终结论的增量与结束快照冲突时仍失败。
 - 每次重试重新经过原模型处理链，并保持次数、时间和大小上限。

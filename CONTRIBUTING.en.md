@@ -12,7 +12,7 @@ Use Node.js 22.19.0 or newer and run from the source checkout:
 npm test
 ```
 
-There are 185 tests, including 882 field/type combinations and 2,000 deterministic malformed inputs. The combinations are part of those tests, not additional totals. No dependency install, DSH installation, credentials, or model calls are needed. GitHub Actions runs the offline suite on Windows and Ubuntu with Node.js 22 and 24.
+The offline tests use Node.js built-ins and synthetic fixtures. They run without DSH, credentials or network access. GitHub Actions runs them on Windows and Ubuntu with Node.js 22 and 24.
 
 ## Optional host integration checks
 
@@ -20,7 +20,7 @@ For a supported Windows DSH installation, set the paths without surrounding quot
 
 ```powershell
 $env:DSH_EXECUTABLE = Read-Host "Full path to the DSH executable"
-$env:DSH_ARCHIVE = Read-Host "Full path to resources/app.asar"
+$env:DSH_ARCHIVE = Read-Host "Full path to resources/app.asar or the extracted resources/app directory"
 npm run test:host
 ```
 
@@ -28,7 +28,7 @@ The script uses Electron's isolated Node mode and the real Cordis, BlockAssemble
 
 ## Preserve these behaviors
 
-- Ordinary chat and unknown policies keep the original request path.
+- Ordinary chat and unrecognized review requests follow the original DSH request path.
 - Valid denials are returned without retries to obtain an allow.
 - Missing or conflicting conclusions, duplicate fields, and malformed streams cannot become approvals.
 - Retry attempts re-enter the normal LLM chain and obey count, size, time, and cancellation limits.

@@ -20,12 +20,39 @@ const snapshot = text => ({ type: 'block-end', index: 0, block: { type: 'reasoni
 test('wait defaults and explicit legacy total limits remain independent', () => {
   const defaults = resolveOptions();
   assert.equal(defaults.timeoutMs, 180000);
+  assert.equal(defaults.reviewTimeoutMs, 180000);
   assert.equal(defaults.firstContentTimeoutMs, 120000);
   assert.equal(defaults.idleTimeoutMs, 30000);
   assert.equal(resolveOptions({ timeoutMs: 60000 }).timeoutMs, 60000);
-  for (const key of ['firstContentTimeoutMs', 'idleTimeoutMs']) {
+  for (const key of ['reviewTimeoutMs', 'firstContentTimeoutMs', 'idleTimeoutMs']) {
     for (const value of [0, -1, 1.5, NaN, '30000', 600001]) assert.throws(() => resolveOptions({ [key]: value }));
   }
+});
+
+test('one overall deadline caps multiple attempts and preserves cancellation of the active stream', async t => {
+  const tick = clock(t);
+  let releaseSecond;
+  const secondAttempt = new Promise(resolve => { releaseSecond = resolve; });
+  const h = harness([
+    async function* () {
+      tick(75);
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER' } } };
+    },
+    () => ({
+      [Symbol.asyncIterator]() { return this; },
+      next() { releaseSecond(); return new Promise(() => {}); },
+      return() { return Promise.resolve({ done: true }); },
+    }),
+  ], { reviewTimeoutMs: 100, timeoutMs: 1000 });
+  const pending = collect(h.ctx.llm.stream(orderedReviewRequest()));
+  await secondAttempt;
+  tick(25);
+  const result = await pending;
+  assert.equal(h.calls.length, 2);
+  assert.equal(result[0].reason.kind, 'error');
+  assert.equal(result[0].reason.failure.code, 'REVIEW_TIMEOUT');
+  assert.match(result[0].reason.failure.message, /overall waiting deadline/);
+  h.dispose();
 });
 
 test('first content at 97.5 seconds survives the old 60 second limit', t => {
@@ -155,6 +182,40 @@ for (const code of ['SERVER', 'TRANSPORT', 'RATE_LIMIT', 'TIMEOUT']) test('tempo
   assert.equal(h.calls.length, 2);
   assert.equal(out.find(c => c.type === 'text-delta').text, deny);
   h.dispose();
+});
+
+test('structured HTTP statuses recover from temporary failures without trusting arbitrary error prose', async () => {
+  for (const [status, code] of [[429, 'RATE_LIMIT'], [503, 'SERVER']]) {
+    const finish = { type: 'finish', reason: { kind: 'error', failure: { code: 'ADAPTER_SPECIFIC', status } } };
+    const h = harness([[finish], chunks(deny)]);
+    try {
+      const result = await collect(h.ctx.llm.stream(orderedReviewRequest()));
+      assert.equal(h.calls.length, 2);
+      assert.match(h.logs.find(line => line.includes('rejected=')), new RegExp(`REVIEW_UPSTREAM_${code}\\(http-${status}\\)`));
+      assert.equal(result.find(chunk => chunk.type === 'text-delta').text, deny);
+    } finally { h.dispose(); }
+  }
+  assert.equal(upstreamFailure({ kind: 'error', failure: {
+    code: 'ADAPTER_SPECIFIC', message: '503 a status-looking string',
+  } }).retryable, false);
+  assert.equal(upstreamFailure({ kind: 'error', failure: { code: 'HTTP_503' } }).code, 'REVIEW_UPSTREAM_SERVER');
+});
+
+test('oversized requests and explicit hard failures cannot trigger upstream retries', async () => {
+  const cases = [
+    [{ code: 'INVALID_REQUEST', message: '413 request body too large' }, 'REVIEW_UPSTREAM_REQUEST_TOO_LARGE'],
+    [{ code: 'ADAPTER_SPECIFIC', status: 413 }, 'REVIEW_UPSTREAM_REQUEST_TOO_LARGE'],
+    [{ code: 'HTTP_413' }, 'REVIEW_UPSTREAM_REQUEST_TOO_LARGE'],
+    [{ code: 'AUTH', status: 503 }, 'REVIEW_UPSTREAM_AUTH'],
+  ];
+  for (const [failure, expected] of cases) {
+    const h = harness([[{ type: 'finish', reason: { kind: 'error', failure } }], chunks(deny)]);
+    try {
+      const result = await collect(h.ctx.llm.stream(orderedReviewRequest()));
+      assert.equal(h.calls.length, 1);
+      assert.equal(result[0].reason.failure.code, expected);
+    } finally { h.dispose(); }
+  }
 });
 
 test('explicit network cause retries at most twice and never leaks cause details', async () => {

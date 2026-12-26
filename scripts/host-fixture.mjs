@@ -1,6 +1,7 @@
 import * as portableSnapshot from '../fixtures/native-review-snapshot.mjs';
 import { REVIEW_POLICY as ORDERED_REVIEW_POLICY } from '../fixtures/ordered-review-snapshot.mjs';
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
@@ -8,10 +9,15 @@ import { createRequire } from 'node:module';
 // original filesystem; this helper is test-only and never shipped in the plugin.
 const diskFs = process.versions.electron ? createRequire(import.meta.url)('original-fs') : fs;
 
-export const archivePath = process.env.DSH_ARCHIVE ?? 'D:/DeepSeek Harness/resources/app.asar';
+const defaultArchive = 'D:/DeepSeek Harness/resources/app.asar';
+export const archivePath = process.env.DSH_ARCHIVE
+  ?? (diskFs.existsSync(defaultArchive) ? defaultArchive : 'D:/DeepSeek Harness/resources/app');
 
 /** Read a file from an ASAR without extracting or changing the installation. */
 export function readArchive(relativePath) {
+  if (diskFs.statSync(archivePath).isDirectory()) {
+    return diskFs.readFileSync(path.join(archivePath, relativePath), 'utf8');
+  }
   const fd = diskFs.openSync(archivePath, 'r');
   try {
     const prefix = Buffer.alloc(16);

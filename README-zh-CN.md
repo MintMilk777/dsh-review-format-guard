@@ -8,21 +8,23 @@
 
 ## 安装
 
-在 DSH 插件页面填写 **`dsh-review-format-guard@0.1.3`**。普通 `dsh web` 部署可以运行：
+在 DSH 插件页面输入 **`dsh-review-format-guard@latest`**。如需离线安装，选择从 [GitHub Releases](https://github.com/MintMilk777/dsh-review-format-guard/releases) 下载的 `.tgz` 文件，无需解压。
+
+使用 `dsh web` 时可运行以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-review-format-guard@0.1.3 --ignore-scripts
+dsh plugin --profile web add dsh-review-format-guard@latest --ignore-scripts
 ```
 
-桌面版自带命令、本地安装包、更新与卸载步骤见[安装指南](INSTALL.md)。预构建安装包也可从 [Releases](https://github.com/MintMilk777/dsh-review-format-guard/releases/tag/v0.1.3) 下载。
+桌面版安装、更新与卸载步骤见[安装指南](INSTALL.md)。
 
 按提示重启，确认插件已启用，会话仍处于“自动审查”模式。可以先试一句“只查看当前工作目录，不修改文件”。
 
 ## 它做了什么？
 
 - 跨服务商和模型路由识别已支持的原生审查请求。
-- 明确最后一条工具调用记录就是当前待审查动作，保留原规则、历史、来源角色和参数。
-- 检查完整返回；可清理包住整个结论的 JSON 代码框、外围空白、开头的字节顺序标记，以及确认整块都为空白的内容块。
+- 多消息审查先发送 DSH 原始请求。遇到格式错误时，插件可在重试时提醒模型最后一条工具调用才是待审动作。原有规则、历史记录、来源角色和参数保持不变。
+- 检查完整回复，可移除包住整段 JSON 的代码框、外围空白和开头的字节顺序标记。只有连续的正文块能拼成唯一有效的结论时，才会合并。
 - 对缺失、畸形或冲突结果有限重试；合法拒绝直接交回 DSH，不为取得允许而重试。
 - 区分结论缺失、前后内容冲突、意外动作块、缺少结束信号等错误。日志保留固定分类和耗时，不记录会话或回复原文。
 
@@ -30,7 +32,9 @@ dsh plugin --profile web add dsh-review-format-guard@0.1.3 --ignore-scripts
 
 ## 等待和失败处理
 
-默认每次尝试总期限为 180 秒，首个有效内容最多等 120 秒，开始后连续 30 秒没有新有效内容就结束。最多三次尝试，最坏约九分钟，再加重试间隔。用户显式设置的数值继续生效。
+网关明确提示模型不存在或没有可用渠道时，插件会直接结束本次审查。普通的临时服务故障仍可重试。
+
+所有尝试默认共用 180 秒。每次最多等 120 秒接收首段有效内容，之后连续 30 秒没有新内容就结束该次尝试。遇到临时限流或服务不可用时，如果 DSH 转交了服务商建议的等待时间，插件会在总期限内遵守它。上游明确拒绝温度参数时，可在同一模型上改用默认值重试一次。
 
 取消、认证失败、额度耗尽，以及已识别的请求无效或上下文过长错误不重试。资源超限最多共尝试两次，并受重试设置限制。完整行为见[排查说明](docs/TROUBLESHOOTING.md)和[技术说明](docs/TECHNICAL.md)。
 
@@ -38,7 +42,7 @@ dsh plugin --profile web add dsh-review-format-guard@0.1.3 --ignore-scripts
 
 ## 兼容范围
 
-本轮在 Windows / DSH **0.2.2-rc.3** 上核验，识别 rc.1–rc.3 使用的多消息审查协议，同时保留旧版四栏目协议。安装不按 DSH 版本号范围拦截；运行时不认识的规则或请求结构会原样转发。
+已在 Windows 上用 DSH **0.3.0-rc.4** 和 **0.3.0-rc.5** 验证。插件同时识别多消息审查协议和旧版四段式协议。安装时不限制 DSH 版本，遇到无法识别的请求会原样交给 DSH。
 
 具体范围见[兼容与测试](COMPATIBILITY.md)。格式正确不代表授权判断一定正确，重试也不能恢复上游不提供的模型。
 
@@ -50,4 +54,4 @@ dsh plugin --profile web add dsh-review-format-guard@0.1.3 --ignore-scripts
 
 由 MintMilk777 发起并维护，使用 OpenAI Codex 协助开发与测试。
 
-[MIT 许可](LICENSE)。源码测试快照保留 [DeepSeek 的 MIT 声明](https://github.com/MintMilk777/dsh-review-format-guard/blob/v0.1.3/fixtures/LICENSE.deepseek)。
+[MIT 许可](LICENSE)。源码测试快照保留 [DeepSeek 的 MIT 声明](https://github.com/MintMilk777/dsh-review-format-guard/blob/main/fixtures/LICENSE.deepseek)。

@@ -6,11 +6,11 @@ The plugin registers a prepended `llm/stream` listener. It does not replace DSH'
 
 ## Request recognition
 
-`nativeReviewRequest` checks a known SHA-256 policy fingerprint, temperature zero, an absent or empty tools list, and the matching request structure. The legacy protocol uses one four-section user message. The ordered protocol uses an environment message followed by JSON records, ending in a tool call with a preceding matching schema. If a purpose marker exists, it must be `auto-review`. Ordinary chat, third-party review prompts, and unknown policy versions pass through untouched.
+The legacy protocol uses a known policy fingerprint and one four-section user message. The ordered protocol uses an environment message followed by JSON records, ending in a tool call with a preceding matching schema. A change in policy wording can still be recognized when the request has an explicit `auto-review` purpose, a session ID, and the known verdict contract. Both paths recognize temperature zero and an absent or empty tools list. A tagged ordered review can also omit temperature. Unrecognized requests follow DSH's normal chain.
 
 By default, provider/model names do not decide whether a request is handled. The optional `providerIds` list can narrow provider routes; an empty list leaves all recognized native-review routes eligible.
 
-The original policy and data are retained. For legacy requests the policy is repeated after the four sections. For ordered requests the first environment message clarifies record boundaries and repeats the policy: the final tool-call record is already pending review, even when a transport combines adjacent user messages. Later JSON records, source roles, session identity and purpose remain unchanged, with the pending call still last. This may reduce cases where a reviewer mistakes the action for history or continues the conversation, but it still relies on model compliance. It is not a deterministic repair of meaning.
+Ordered reviews start with the native request. After a format failure under a known policy, a retry can clarify the record boundaries in the environment message. The later JSON records and their source roles remain intact, with the pending call last. The legacy path still repeats the original policy after its four sections.
 
 ## Response handling
 
@@ -18,13 +18,15 @@ Each received chunk is copied before the next one can mutate it. Block structure
 
 After full validation, blocks confirmed to contain only whitespace are removed as complete blocks, including their start, delta, and end events. This aligns the output with the native parser, which otherwise counts blank blocks as extra content. Meaningful text, reasoning, metadata on retained blocks, and usage events remain intact. Any changed response drops stale finish replay metadata. All received events still count toward collection budgets before normalization.
 
-Normalization is limited to a whole-response JSON code fence, outer whitespace, an initial byte-order mark, and a checked whitespace-only mismatch in reasoning snapshots. Verdict delta/snapshot conflicts, duplicate keys, multiple objects, prose, and tool-call markup remain errors. The plugin never extracts an allow from arbitrary text.
+Normalization handles a whole-response JSON code fence, outer whitespace, an initial byte-order mark, and a checked whitespace-only mismatch in reasoning snapshots. Consecutive, closed text blocks can be joined when their entire text forms one valid verdict. Internal whitespace is preserved. Conflicting snapshots, duplicate keys, multiple objects, prose, and tool-call markup remain errors.
 
-A valid denial is returned after full stream validation, without retrying for an allow. Invalid responses and selected temporary provider failures can be retried. Each attempt makes a fresh call through the normal LLM chain; an owned weak set prevents the listener from handling its own forwarded request recursively. Cancellation, unload, authentication or quota failures, oversized or invalid input, and unclassified failures stop retries. Exhaustion yields an error finish, not a fabricated decision.
+A valid denial is returned after full stream validation. Format failures and selected temporary provider failures can be retried. If the provider explicitly rejects the `temperature` field, the plugin can retry once with the provider's sampling default on the same model and route. After a fully validated verdict, it remembers that result for the model and route for five minutes in memory. The same review deadline applies to all attempts and delays. Unclassified invalid requests, channel refusals, authentication failures, quota failures and cancellation end the review.
 
 Fast streams periodically yield so cancellation, unload, and deadline callbacks can run. Each read removes its abort listener when finished, avoiding accumulated waiting callbacks. Cancellation does not wait for a stuck read or close operation; close access, invocation, or asynchronous failures do not replace the primary failure. This cannot interrupt provider code that blocks synchronously.
 
 JSON-fence normalization preserves extra metadata on later fragments and clears stale signatures on modified text. When only reasoning whitespace needs normalization, unchanged verdict fragments are neither merged nor stripped of signatures.
+
+For retryable HTTP 429 or 503 errors, DSH may supply `providerRetryAfterMs`. The plugin waits for the longer of its usual delay and this positive integer hint. If the hint reaches or exceeds the remaining review time, it returns the original error category immediately. An explicit missing model or channel ends the review even when the Responses adapter prefixes the error with a provider ID.
 
 ## Lifecycle and limits
 
@@ -38,6 +40,7 @@ Defaults for the development API `apply(ctx, options)`:
   "providerIds": [],
   "retries": 2,
   "timeoutMs": 180000,
+  "reviewTimeoutMs": 180000,
   "firstContentTimeoutMs": 120000,
   "idleTimeoutMs": 30000,
   "retryDelayMs": 500,
@@ -56,11 +59,12 @@ The package has no `engines.dsh` installation range. Runtime handling still requ
 
 ## Waiting and retries
 
-All three deadlines apply to one attempt; whichever expires first ends it:
+One deadline covers the whole review. Each attempt also has separate limits for total time, first content and idle time. The earliest deadline wins.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `timeoutMs` | `180000` (180 seconds) | Fixed total deadline from attempt start through complete validation; never extended by content |
+| `reviewTimeoutMs` | `180000` (180 seconds) | Shared deadline for the entire review, including validation and retry delays |
 | `firstContentTimeoutMs` | `120000` (120 seconds) | Wait for the first non-whitespace text or reasoning content |
 | `idleTimeoutMs` | `30000` (30 seconds) | After content starts, wait for more meaningful content; reset on each meaningful advance |
 
@@ -68,7 +72,7 @@ Progress means a non-whitespace text or reasoning delta, or the first non-whites
 
 Defaults apply only to omitted options. Explicit older `timeoutMs` values still apply: `60000` limits an attempt to 60 seconds even with a 120-second first-content deadline. The total deadline never resets.
 
-`retries` defaults to 2 and cannot exceed 2, giving at most three attempts including the first. Each attempt starts fresh deadlines. With defaults, the worst case is about nine minutes plus retry delays of 500 and 1000 milliseconds, not 180 seconds for the whole request. First-content or idle timeouts and non-retryable errors can end it sooner. Missing or conflicting results retain this three-attempt ceiling. Once a resource limit is hit, the total attempt ceiling becomes two; if it first occurs on the third attempt, no further attempt follows. `retries: 0` still allows only one attempt, and `retries: 1` at most two. A valid denial needs only one fully validated attempt. There is no new shared deadline across retries.
+`retries` defaults to 2, giving at most three attempts including the first. Attempt validation and retry delays count toward `reviewTimeoutMs`. The first deadline reached ends the attempt. A resource-limit failure reduces the ceiling to two total attempts. A valid denial completes the review immediately after validation.
 
 See [failure classifications](TROUBLESHOOTING.en.md#failure-classifications) for retry behavior. Connection exceptions are recognized only by the connection codes listed in the source, including inspected causes; recognized cancellation takes precedence. A `fetch failed` message or the word “network” alone is not enough. Unknown exceptions are not retried blindly. Logs use safe classifications without upstream error messages, URLs, or raw cause chains.
 

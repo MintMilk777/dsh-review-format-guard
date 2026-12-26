@@ -39,3 +39,33 @@ test('blank blocks do not bypass raw stream budgets before normalization',async(
  const h=harness([input],{maxChunks:8,retries:0});
  try{const out=await collect(h.ctx.llm.stream(orderedReviewRequest()));assert.equal(out.at(-1).reason.failure.code,'REVIEW_SIZE_LIMIT');assert.equal(h.calls.length,1);}finally{h.dispose();}
 });
+
+test('one decision split across completed blocks retains interior spaces and a valid refusal', async () => {
+  const reasoning = block(0, 'reasoning', 'The file change is outside the approved scope.');
+  const usage = { type: 'usage', usage: { outputTokens: 23 } };
+  const input = [
+    ...reasoning, ...block(1, 'text', '{"risk":"high","decision":"deny","reason":"Explicit'),
+    ...block(2, 'text', ' '), usage, ...block(3, 'text', 'refusal"}'), stop,
+  ];
+  const h = harness([input, chunks(allow)]);
+  try {
+    const output = await collect(h.ctx.llm.stream(orderedReviewRequest()));
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual(output.slice(0, reasoning.length), reasoning);
+    assert.ok(output.some(chunk => chunk.type === 'usage'));
+    assert.deepEqual(output.filter(chunk => chunk.type === 'block-end').at(-1).block, { type: 'text', text: deny });
+    assert.equal(Object.hasOwn(output.at(-1), 'replayState'), false);
+  } finally { h.dispose(); }
+});
+
+test('joining blocks cannot erase inside whitespace, interleaving, or extra conclusions', () => {
+  const partly = block(0, 'text', '{"risk":"low","dec');
+  const rest = block(1, 'text', 'ision":"allow"}');
+  const rejected = [
+    [...partly, ...block(1, 'text', ' '), ...block(2, 'text', 'ision":"allow"}'), stop],
+    [...partly.slice(0, 2), ...rest, partly.at(-1), stop],
+    [...partly, ...block(1, 'reasoning', 'Intervening reasoning'), ...block(2, 'text', 'ision":"allow"}'), stop],
+    [...block(0, 'text', deny), ...block(1, 'text', allow), stop],
+  ];
+  for (const input of rejected) assert.throws(() => inspectReviewChunks(input), { code: 'REVIEW_STREAM_INVALID' });
+});
